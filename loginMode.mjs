@@ -63,7 +63,7 @@ export class LoginMode {
         const timeout = setTimeout(() => controller.abort(), 1500);
         try {
             const response = await fetch(healthUrl, { signal: controller.signal });
-            if (!response.ok) return fallback;
+            if (!response.ok && response.status !== 304) return fallback;
 
             const health = await response.json();
             if (health.status !== "UP" || health.service !== "express-backend") return fallback;
