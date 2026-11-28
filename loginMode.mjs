@@ -244,4 +244,9 @@ export class LoginMode {
             return false;
         }
     }
+
+    async getHealthCheckUrl() {
+        this.endpoint = await this.resolveEndpoint();
+        return this.endpoint.baseUrl + "/health";
+    }
 }

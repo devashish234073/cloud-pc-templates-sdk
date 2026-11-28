@@ -236,6 +236,10 @@ export class Sdk {
         this.messageHistory = [];
         this.messageHistoryMetaData = [];
     }
+
+    async getLoginModeHealthCheckUrl() {
+        return await this.loginMode.getHealthCheckUrl();
+    }
 }
 
 /*let sdk = new Sdk("ollamacloud");
