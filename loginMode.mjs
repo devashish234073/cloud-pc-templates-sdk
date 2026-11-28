@@ -37,7 +37,10 @@ export class LoginMode {
     }
 
     getBaseForPort(port) {
-        const base = this.host.replace(/\/$/, "");
+        const rawBase = this.host.replace(/\/$/, "");
+        const base = /^[a-z][a-z0-9+.-]*:\/\//i.test(rawBase)
+            ? rawBase
+            : `http://${rawBase}`;
         try {
             const url = new URL(base);
             url.port = String(port);
@@ -46,7 +49,7 @@ export class LoginMode {
             url.hash = "";
             return url.origin;
         } catch {
-            return `${base}:${port}`;
+            return base.replace(/:\d+$/, "") + `:${port}`;
         }
     }
 
