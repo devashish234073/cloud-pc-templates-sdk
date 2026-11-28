@@ -77,7 +77,8 @@ export class LoginMode {
                 port: 3000,
                 baseUrl: this.getBaseForPort(3000),
                 route,
-                modelsPath: `/${route}/v1/models`
+                modelsPath: `/${route}/v1/models`,
+                healthPath: `/${route}/health`
             };
         } catch {
             return fallback;
@@ -247,6 +248,6 @@ export class LoginMode {
 
     async getHealthCheckUrl() {
         this.endpoint = await this.resolveEndpoint();
-        return this.endpoint.baseUrl + "/health";
+        return this.endpoint.baseUrl + this.endpoint.healthPath;
     }
 }
