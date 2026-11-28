@@ -7,6 +7,14 @@ let registry = [
     { "id": "sarvam", "port": 3007 }
 ];
 
+const UNIFIED_ROUTES = {
+    huggingface: "huggingface",
+    ollamacloud: "ollama",
+    ollamalocal: "ollamaoffline",
+    deepseek: "deepseek",
+    sarvam: "sarvam"
+};
+
 let registryMap = Object.fromEntries(registry.map(item => [item.id, item]));
 const LOGIN_RATE_LIMIT_MS = 2 * 60 * 1000;
 
@@ -16,6 +24,7 @@ export class LoginMode {
     logger = new Logger("LoginMode");
     availableModels;
     lastSuccessfulLoginAt = null;
+    endpoint = null;
     constructor(host, id) {
         if (!registryMap[id]) {
             throw new Error("Invalid login mode id: " + id + ". Available modes: " + Object.keys(registryMap).join(", "));
@@ -25,6 +34,53 @@ export class LoginMode {
     }
     getDetails() {
         return registryMap[this.id];
+    }
+
+    getBaseForPort(port) {
+        const base = this.host.replace(/\/$/, "");
+        try {
+            const url = new URL(base);
+            url.port = String(port);
+            url.pathname = "";
+            url.search = "";
+            url.hash = "";
+            return url.origin;
+        } catch {
+            return `${base}:${port}`;
+        }
+    }
+
+    async resolveEndpoint() {
+        const fallback = {
+            unified: false,
+            port: this.getDetails().port,
+            baseUrl: this.getBaseForPort(this.getDetails().port),
+            modelsPath: "/v1/models"
+        };
+
+        const healthUrl = this.getBaseForPort(3000) + "/health";
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 1500);
+        try {
+            const response = await fetch(healthUrl, { signal: controller.signal });
+            if (!response.ok) return fallback;
+
+            const health = await response.json();
+            if (health.status !== "UP" || health.service !== "express-backend") return fallback;
+
+            const route = UNIFIED_ROUTES[this.id];
+            return {
+                unified: true,
+                port: 3000,
+                baseUrl: this.getBaseForPort(3000),
+                route,
+                modelsPath: `/${route}/v1/models`
+            };
+        } catch {
+            return fallback;
+        } finally {
+            clearTimeout(timeout);
+        }
     }
 
     async listModels() {
@@ -46,13 +102,23 @@ export class LoginMode {
         return keys.length > 0 ? keys[0] : null;
     }
 
+    getInferenceUrl(apiPath) {
+        if (!this.endpoint) {
+            throw new Error(`Endpoint not resolved for login mode ${this.id}`);
+        }
+        if (this.endpoint.unified) {
+            return this.endpoint.baseUrl + `/${this.endpoint.route}` + apiPath;
+        }
+        return this.endpoint.baseUrl + apiPath;
+    }
+
     async infer(modelName, messages, onToken = null, apiPath = "/v1/chat/completions") {
         const loggedIn = await this.login();
         if (!loggedIn) {
             throw new Error(`Login failed for mode ${this.id}; cannot run inference`);
         }
 
-        let inferenceUrl = this.host + ":" + this.getDetails().port + apiPath;
+        let inferenceUrl = this.getInferenceUrl(apiPath);
         let payload = null;
         if(apiPath == "/v1/systemone") {
             if(typeof messages == "string") {
@@ -122,7 +188,7 @@ export class LoginMode {
 
     async inferSystemOne(url, modelName, request) {
         const body = typeof request === "string" ? JSON.parse(request) : { ...request };
-        if (!body.model) body.model = modelName; // your curl sends "model"; don't rely on the caller
+        if (!body.model) body.model = modelName;
 
         const response = await fetch(url, {
             method: "POST",
@@ -148,7 +214,8 @@ export class LoginMode {
             return true;
         }
 
-        let healthUrl = this.host + ":" + this.getDetails().port + "/v1/models";
+        this.endpoint = await this.resolveEndpoint();
+        const healthUrl = this.endpoint.baseUrl + this.endpoint.modelsPath;
         try {
             const response = await fetch(healthUrl);
 
@@ -158,11 +225,11 @@ export class LoginMode {
 
             const data = await response.json();
 
-            if (data.data.length) {
+            if (Array.isArray(data.data) && data.data.length) {
                 this.logger.debug("Login successful for mode " + this.id);
                 this.availableModels = Object.fromEntries(data.data
                     .filter(item => item.object == 'model')
-                    .filter(item => item.id.indexOf('embed') === -1) //to remove embedding models like nomic-embed-text
+                    .filter(item => item.id.indexOf('embed') === -1)
                     .map(item => [item.id, item]));
                 this.lastSuccessfulLoginAt = Date.now();
                 return true;
