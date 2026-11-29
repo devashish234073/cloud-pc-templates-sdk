@@ -248,7 +248,10 @@ export class LoginMode {
 
     async getHealthCheckUrl() {
         this.endpoint = await this.resolveEndpoint();
-        this.logger.debug("Health check URL for mode " + this.id + ": " + this.endpoint.baseUrl + this.endpoint.healthPath);
-        return this.endpoint.baseUrl + this.endpoint.baseUrl.indexOf("3000")>-1?this.endpoint.healthPath:"/health";
+        const healthUrl = this.endpoint.baseUrl + (this.endpoint.unified
+            ? this.endpoint.healthPath
+            : "/health");
+        this.logger.debug("Health check URL for mode " + this.id + ": " + healthUrl);
+        return healthUrl;
     }
 }
