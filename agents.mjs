@@ -248,7 +248,14 @@ class Agent {
     }
 
     async call(httpMethod, path, body = null) {
-        let url = this.host + ":" + this.getDetails().port + path;
+        let url;
+        if (typeof path === "string" && /^https?:\/\//i.test(path)) {
+            url = path;
+        } else {
+            const baseUrl = this.host + ":" + this.getDetails().port;
+            const normalizedPath = typeof path === "string" && path.startsWith("/") ? path : "/" + (path || "");
+            url = baseUrl + normalizedPath;
+        }
         try {
             const response = await fetch(url, {
                 method: httpMethod,

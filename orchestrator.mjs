@@ -43,8 +43,9 @@ export class Orchestrator {
             "original request against the full step history before concluding, not just the outcome of the most " +
             "recent step.\n\n" +
             "Staying in scope:\n" +
-            "Only take actions that directly progress the original request. Do not perform cleanup, deletion, " +
-            "verification, or maintenance actions unless the user explicitly asked for them.\n\n" +
+            "Only take actions that directly progress the original request. Do not perform cleanup, deletion, verification, or maintenance actions unless the user explicitly asked for them.\n" +
+            "Failure handling:\n" +
+            "If an history entry contains result.errorMessage, that step failed even though no exception was thrown. An agent 'isn't running' error cannot be solved by calling that same agent again; try an available alternative agent or emit [ERROR]. Do not repeat an identical or semantically equivalent task prompt.\n\n" +
             "Decide the single next step required.\n" +
             "Respond with ONLY raw JSON, no markdown fences, no commentary, in exactly ONE of these shapes:\n" +
             '1. Call an agent next: {"whatIsBeingDone": "short present-tense description of this step", "agentId": "<id>", "taskPrompt": "<ONE atomic instruction for that agent>"}\n' +
@@ -108,10 +109,36 @@ export class Orchestrator {
                 return {msg,history};
             }
 
+            // Normalize the current step for repeated-step detection
+            const currentStepSignature = this.normalizeStep(decision.agentId, decision.taskPrompt);
+
+            // Check the entire history: small prompt rephrases are normalized together.
+            const isRepeatedStep = history.some(h =>
+                this.normalizeStep(h.agentId, h.taskPrompt) === currentStepSignature
+            );
+            if (isRepeatedStep) {
+                const msg = this.buildErrorMarker("Detected a repeated step, halting to avoid loops", history);
+                if (onStream) onStream(msg, history);
+                return {msg,history};
+            }
+
             try {
-                const agentResult = await this.sdk.callAgent(decision.agentId, decision.taskPrompt);
+                const agentResult = await this.sdk.callAgent(decision.agentId, decision.taskPrompt, history);
                 history.push({ agentId: decision.agentId, taskPrompt: decision.taskPrompt, result: agentResult });
-                consecutiveFailures = 0;
+
+                if (agentResult && typeof agentResult === "object" && typeof agentResult.errorMessage === "string") {
+                    consecutiveFailures++;
+                    if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+                        const msg = this.buildErrorMarker(
+                            "Agent " + decision.agentId + " failed " + consecutiveFailures + " times in a row: " + agentResult.errorMessage,
+                            history
+                        );
+                        if (onStream) onStream(msg, history);
+                        return {msg,history};
+                    }
+                } else {
+                    consecutiveFailures = 0;
+                }
             } catch (e) {
                 const errorMessage = e?.message ?? String(e);
                 history.push({ agentId: decision.agentId, taskPrompt: decision.taskPrompt, error: errorMessage });
@@ -134,6 +161,15 @@ export class Orchestrator {
         );
         if (onStream) onStream(msg, history);
         return {msg,history};
+    }
+
+    normalizeStep(agentId, taskPrompt) {
+        const normalizedPrompt = String(taskPrompt)
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, " ")
+            .replace(/\s+/g, " ")
+            .trim();
+        return String(agentId).toLowerCase().trim() + "|" + normalizedPrompt;
     }
 
     buildErrorMarker(reason, history) {

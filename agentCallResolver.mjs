@@ -123,13 +123,18 @@ export class AgentCallResolver {
         // Attempt 1: narrow vectorDB context (skipped if vector DB is unavailable)
         const vectorContext = await this.getVectorContext(agent, prompt);
         if (vectorContext) {
-            const firstAttempt = await this.askForStructuredCall(prompt, vectorContext, history);
-            if (this.isResolvedCall(firstAttempt)) {
-                this.logger.info(`Agent ${agent.getId()} resolved call using vector DB context: ${JSON.stringify(firstAttempt)}`);
-                return firstAttempt;
+            const contextIsRelevant = await this.isContextRelevant(agent, prompt, vectorContext);
+            if (!contextIsRelevant) {
+                this.logger.warn(`Skipping irrelevant vector context for agent ${agent.getId()}, using full API doc directly.`);
+            } else {
+                const firstAttempt = await this.askForStructuredCall(prompt, vectorContext, history);
+                if (this.isResolvedCall(firstAttempt)) {
+                    this.logger.info(`Agent ${agent.getId()} resolved call using vector DB context: ${JSON.stringify(firstAttempt)}`);
+                    return firstAttempt;
+                }
+                const reason = (firstAttempt && firstAttempt.warning) || "resolver returned an unusable response";
+                this.logger.warn(`Attempt 1 unusable for agent ${agent.getId()} ("${reason}"), retrying with full API doc.`);
             }
-            const reason = (firstAttempt && firstAttempt.warning) || "resolver returned an unusable response";
-            this.logger.warn(`Attempt 1 unusable for agent ${agent.getId()} ("${reason}"), retrying with full API doc.`);
         } else {
             this.logger.warn(`Skipping vector context for agent ${agent.getId()}, using full API doc directly.`);
         }
