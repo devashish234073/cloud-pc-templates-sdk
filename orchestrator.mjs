@@ -46,6 +46,9 @@ export class Orchestrator {
             "Only take actions that directly progress the original request. Do not perform cleanup, deletion, verification, or maintenance actions unless the user explicitly asked for them.\n" +
             "Failure handling:\n" +
             "If an history entry contains result.errorMessage, that step failed even though no exception was thrown. An agent 'isn't running' error cannot be solved by calling that same agent again; try an available alternative agent or emit [ERROR]. Do not repeat an identical or semantically equivalent task prompt.\n\n" +
+            "Do not expand scope after success:\n" +
+            "After an agent returns a successful result, first compare that result against the original request. " +
+            "If the result contains the requested information, emit [DONE:...] immediately. If there are vague instructions in original request ask for clarification.\n\n" +
             "Decide the single next step required.\n" +
             "Respond with ONLY raw JSON, no markdown fences, no commentary, in exactly ONE of these shapes:\n" +
             '1. Call an agent next: {"whatIsBeingDone": "short present-tense description of this step", "agentId": "<id>", "taskPrompt": "<ONE atomic instruction for that agent>"}\n' +
@@ -86,13 +89,13 @@ export class Orchestrator {
             try {
                 decision = await this.decideNextStep(originalPrompt, sdkHistory, history, agentsCatalog, vectorContext);
             } catch (e) {
-                const msg = this.buildErrorMarker(e?.message ?? String(e), history);
+                const msg = await this.buildErrorMarker(e?.message ?? String(e), history, originalPrompt);
                 if (onStream) onStream(msg, history);
                 return {msg,history};
             }
 
             if (!decision || typeof decision.whatIsBeingDone !== "string") {
-                const msg = this.buildErrorMarker("Orchestrator returned an invalid decision", history);
+                const msg = await this.buildErrorMarker("Orchestrator returned an invalid decision", history, originalPrompt);
                 if (onStream) onStream(msg, history);
                 return {msg,history};
             }
@@ -104,7 +107,7 @@ export class Orchestrator {
             }
 
             if (!decision.agentId || !decision.taskPrompt) {
-                const msg = this.buildErrorMarker("Orchestrator step missing agentId or taskPrompt", history);
+                const msg = await this.buildErrorMarker("Orchestrator step missing agentId or taskPrompt", history, originalPrompt);
                 if (onStream) onStream(msg, history);
                 return {msg,history};
             }
@@ -117,7 +120,7 @@ export class Orchestrator {
                 this.normalizeStep(h.agentId, h.taskPrompt) === currentStepSignature
             );
             if (isRepeatedStep) {
-                const msg = this.buildErrorMarker("Detected a repeated step, halting to avoid loops", history);
+                const msg = await this.buildErrorMarker("Detected a repeated step, halting to avoid loops", history, originalPrompt);
                 if (onStream) onStream(msg, history);
                 return {msg,history};
             }
@@ -129,9 +132,10 @@ export class Orchestrator {
                 if (agentResult && typeof agentResult === "object" && typeof agentResult.errorMessage === "string") {
                     consecutiveFailures++;
                     if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-                        const msg = this.buildErrorMarker(
+                        const msg = await this.buildErrorMarker(
                             "Agent " + decision.agentId + " failed " + consecutiveFailures + " times in a row: " + agentResult.errorMessage,
-                            history
+                            history,
+                            originalPrompt
                         );
                         if (onStream) onStream(msg, history);
                         return {msg,history};
@@ -145,9 +149,10 @@ export class Orchestrator {
                 consecutiveFailures++;
 
                 if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-                    const msg = this.buildErrorMarker(
+                    const msg = await this.buildErrorMarker(
                         "Agent " + decision.agentId + " failed " + consecutiveFailures + " times in a row: " + errorMessage,
-                        history
+                        history,
+                        originalPrompt
                     );
                     if (onStream) onStream(msg, history);
                     return {msg,history};
@@ -155,9 +160,10 @@ export class Orchestrator {
             }
         }
 
-        const msg = this.buildErrorMarker(
+        const msg = await this.buildErrorMarker(
             "Orchestration exceeded maximum steps (" + MAX_STEPS + ") without completing",
-            history
+            history,
+            originalPrompt
         );
         if (onStream) onStream(msg, history);
         return {msg,history};
@@ -172,15 +178,67 @@ export class Orchestrator {
         return String(agentId).toLowerCase().trim() + "|" + normalizedPrompt;
     }
 
-    buildErrorMarker(reason, history) {
+    async buildErrorMarker(reason, history, originalPrompt = null) {
         const completedSteps = history
             .filter(h => h.result !== undefined)
-            .map(h => ({ agentId: h.agentId, taskPrompt: h.taskPrompt }));
+            .map(h => ({
+                agentId: h.agentId,
+                taskPrompt: h.taskPrompt,
+                status: h.result && typeof h.result === "object" && h.result.errorMessage
+                    ? "failed: " + h.result.errorMessage
+                    : "completed"
+            }));
 
-        const summary = completedSteps.length
-            ? reason + " | Completed before failure: " + JSON.stringify(completedSteps)
+        const failures = history
+            .filter(h => h.error)
+            .map(h => ({ agentId: h.agentId, taskPrompt: h.taskPrompt, error: h.error }));
+
+        const fallbackSummary = completedSteps.length
+            ? reason + " | Completed before failure: " + JSON.stringify(completedSteps.map(h => ({
+                agentId: h.agentId,
+                taskPrompt: h.taskPrompt
+            })))
             : reason + " | No steps completed before failure.";
 
-        return "[ERROR:" + summary + "]";
+        try {
+            const messages = [
+                {
+                    role: "system",
+                    content:
+                        "You write concise, friendly end-user error summaries for an application orchestrator. " +
+                        "Explain what the request was trying to do, why it could not finish, and what work was completed. " +
+                        "Use plain language, avoid raw JSON, stack traces, internal model details, and technical implementation names unless necessary. " +
+                        "Do not invent missing outcomes or suggest that work succeeded. " +
+                        "Respond with 2-4 short sentences as plain text, with no markdown, JSON, or [ERROR:] wrapper."
+                },
+                {
+                    role: "user",
+                    content:
+                        "Original request:\n" + (originalPrompt || "Not provided") + "\n\n" +
+                        "Technical failure reason:\n" + reason + "\n\n" +
+                        "Completed or failed agent steps:\n" + JSON.stringify(completedSteps) + "\n\n" +
+                        "Exception failures:\n" + JSON.stringify(failures)
+                }
+            ];
+
+            this.logger.debug("Error marker messages: ", messages);
+            const {fullText, reasoningText} = await this.loginMode.infer(this.sdk.getSelectedModel(), messages, null);
+            let userSummary = (fullText || reasoningText || "").trim();
+
+            userSummary = userSummary
+                .replace(/^```(?:text)?\s*/i, "")
+                .replace(/```\s*$/, "")
+                .replace(/^\[ERROR:\s*/i, "")
+                .replace(/\]$/g, "")
+                .trim();
+
+            if (userSummary) {
+                return "[ERROR:" + userSummary + "]";
+            }
+        } catch (e) {
+            this.logger.log("Failed to format orchestration error via LLM: " + e);
+        }
+
+        return "[ERROR:" + fallbackSummary + "]";
     }
 }
