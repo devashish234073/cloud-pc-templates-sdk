@@ -48,7 +48,10 @@ export class Orchestrator {
             "If an history entry contains result.errorMessage, that step failed even though no exception was thrown. An agent 'isn't running' error cannot be solved by calling that same agent again; try an available alternative agent or emit [ERROR]. Do not repeat an identical or semantically equivalent task prompt.\n\n" +
             "Do not expand scope after success:\n" +
             "After an agent returns a successful result, first compare that result against the original request. " +
-            "If the result contains the requested information, emit [DONE:...] immediately. If there are vague instructions in original request ask for clarification.\n\n" +
+            "If the result contains the requested information, emit [DONE:...] immediately. Do not call another agent merely to fetch or reformat information that was already retrieved successfully. " +
+            "If there are vague instructions in original request ask for clarification. " +
+            "Completion markers belong ONLY in whatIsBeingDone. Never put [DONE:...] or [ERROR:...] in taskPrompt, agentId, or after the JSON object. " +
+            "For completion, return only {\"whatIsBeingDone\":\"[DONE:<summary>]\"}; do not include agentId or taskPrompt.\n\n" +
             "Decide the single next step required.\n" +
             "Respond with ONLY raw JSON, no markdown fences, no commentary, in exactly ONE of these shapes:\n" +
             '1. Call an agent next: {"whatIsBeingDone": "short present-tense description of this step", "agentId": "<id>", "taskPrompt": "<ONE atomic instruction for that agent>"}\n' +
@@ -143,6 +146,7 @@ export class Orchestrator {
                 } else {
                     consecutiveFailures = 0;
                 }
+                
             } catch (e) {
                 const errorMessage = e?.message ?? String(e);
                 history.push({ agentId: decision.agentId, taskPrompt: decision.taskPrompt, error: errorMessage });

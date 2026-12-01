@@ -59,9 +59,23 @@ export class AgentCallResolver {
             "If the provided context does NOT contain enough information to determine the correct call, respond with exactly:\n" +
             '{"warning": "short explanation of what information is missing"}';
 
+        const normalizedHistory = (Array.isArray(history) ? history : [])
+            .filter(entry => entry && typeof entry === "object")
+            .map(entry => ({
+                role: "user",
+                content:
+                    "Prior orchestration step:\n" +
+                    JSON.stringify({
+                        agentId: entry.agentId,
+                        taskPrompt: entry.taskPrompt,
+                        result: entry.result,
+                        error: entry.error
+                    })
+            }));
+
         const messages = [
             { role: "system", content: systemPrompt },
-            ...(history.length > 0 ? history : []),
+            ...normalizedHistory,
             { role: "user", content: "API context:\n" + apiContext + "\n\nUser request:\n" + prompt }
         ];
 
