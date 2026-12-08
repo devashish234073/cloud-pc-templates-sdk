@@ -4,7 +4,8 @@ let registry = [
     { "id": "ollamacloud", "port": 3004 },
     { "id": "ollamalocal", "port": 3005 },
     { "id": "deepseek", "port": 3006 },
-    { "id": "sarvam", "port": 3007 }
+    { "id": "sarvam", "port": 3007 },
+    { "id": "gemini", "port": 3008 }
 ];
 
 const UNIFIED_ROUTES = {
@@ -12,7 +13,8 @@ const UNIFIED_ROUTES = {
     ollamacloud: "ollama",
     ollamalocal: "ollamaoffline",
     deepseek: "deepseek",
-    sarvam: "sarvam"
+    sarvam: "sarvam",
+    gemini: "gemini"
 };
 
 let registryMap = Object.fromEntries(registry.map(item => [item.id, item]));
