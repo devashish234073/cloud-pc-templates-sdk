@@ -5,6 +5,7 @@ import { Agents } from "./agents.mjs";
 import { SystemOne } from "./systemone.mjs";
 import { AgentCallResolver } from "./agentCallResolver.mjs";
 import { Orchestrator } from "./orchestrator.mjs";
+import { createHash } from "node:crypto";
 
 export class Sdk {
     logger = new Logger("Sdk");
@@ -78,7 +79,7 @@ export class Sdk {
         }
     }
 
-    async callAgent(agentId, prompt, history = []) {
+    async callAgent(agentId, prompt, history = [], apiCallFrequency = null) {
         const agent = this.getAgentById(agentId);
         if (!agent) {
             throw new Error("Agent not found");
@@ -105,6 +106,17 @@ export class Sdk {
             structured = await this.agentCallResolver.resolveAgentCall(agent, prompt, history);
         } catch (resolveError) {
             return await this.agentCallResolver.buildAgentError(prompt, null, resolveError);
+        }
+
+        const frequencyCheck = this.trackApiCallFrequency(apiCallFrequency, structured);
+        if (frequencyCheck.tracked && frequencyCheck.frequency > 3) {
+            return {
+                errorMessage: `Repeated API call blocked after 3 executions: ${frequencyCheck.method} ${frequencyCheck.path}`,
+                retryable: false,
+                blockedRepeatedCall: true,
+                apiCallKey: frequencyCheck.apiCallKey,
+                frequency: frequencyCheck.frequency
+            };
         }
 
         try {
@@ -239,6 +251,56 @@ export class Sdk {
 
     async getLoginModeHealthCheckUrl() {
         return await this.loginMode.getHealthCheckUrl();
+    }
+
+    hasMeaningfulPayload(value) {
+        if (value === null || value === undefined) return false;
+        if (typeof value === "string") return value.trim().length > 0;
+        if (Array.isArray(value)) return value.length > 0;
+        if (typeof value === "object") return Object.keys(value).length > 0;
+        return true;
+    }
+
+    stablePayloadString(value) {
+        const normalize = (item) => {
+            if (Array.isArray(item)) return item.map(normalize);
+            if (item && typeof item === "object") {
+                return Object.keys(item).sort().reduce((result, key) => {
+                    result[key] = normalize(item[key]);
+                    return result;
+                }, {});
+            }
+            return item;
+        };
+        return JSON.stringify(normalize(value));
+    }
+
+    trackApiCallFrequency(apiCallFrequency, structured) {
+        if (!(apiCallFrequency instanceof Map) || !structured || typeof structured !== "object") return { tracked: false };
+
+        const method = String(structured.httpMethod || "").toUpperCase().trim();
+        const path = String(structured.path || "").trim();
+        if (!method || !path) return { tracked: false };
+
+        const queryString = path.includes("?") ? path.slice(path.indexOf("?") + 1) : "";
+        const explicitParams = structured.params ?? structured.queryParams;
+        const body = structured.body;
+
+        const payloadParts = {};
+        if (queryString) payloadParts.params = queryString;
+        if (this.hasMeaningfulPayload(explicitParams)) payloadParts.params = explicitParams;
+        if (this.hasMeaningfulPayload(body)) payloadParts.body = body;
+
+        if (Object.keys(payloadParts).length === 0) return { tracked: false };
+
+        const payloadString = this.stablePayloadString(payloadParts);
+        const payloadHash = createHash("sha256").update(method + "|" + path + "|" + payloadString).digest("hex");
+        const apiCallKey = method + "|" + path + "|" + payloadHash;
+        const frequency = (apiCallFrequency.get(apiCallKey) || 0) + 1;
+        logger.log(`frequency of API call ${method} ${path} with payload hash ${payloadHash}: ${frequency}`);
+        apiCallFrequency.set(apiCallKey, frequency);
+
+        return { tracked: true, apiCallKey, frequency, method, path, payloadHash };
     }
 }
 

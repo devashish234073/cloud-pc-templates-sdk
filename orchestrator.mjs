@@ -31,10 +31,7 @@ export class Orchestrator {
             "actions from one or more agents, plan to reach [DONE:...] only after issuing one step per action, " +
             "using the result of each prior step to inform the next.\n\n" +
             "Reacting to a failed step:\n" +
-            "If the most recent history entry has an 'error' field, do not repeat the identical taskPrompt. " +
-            "Instead, based on the error message: split the action into smaller pieces if it was too broad for a " +
-            "single call, rephrase it if the agent may have misunderstood the intent, try a different available " +
-            "agent if a better fit exists, or skip to a different remaining action if this one is not achievable. " +
+            "If the most recent history entry has an 'error' field, adapt the task based on the failure rather than changing intent blindly. You may retry the same or a more specific atomic action when useful. " +
             "A single failed step is not by itself grounds to emit [ERROR:...] — only do so after a reasonable " +
             "adaptation attempt still cannot make progress, or the request requires a capability no available " +
             "agent has.\n\n" +
@@ -45,7 +42,7 @@ export class Orchestrator {
             "Staying in scope:\n" +
             "Only take actions that directly progress the original request. Do not perform cleanup, deletion, verification, or maintenance actions unless the user explicitly asked for them.\n" +
             "Failure handling:\n" +
-            "If an history entry contains result.errorMessage, that step failed even though no exception was thrown. An agent 'isn't running' error cannot be solved by calling that same agent again; try an available alternative agent or emit [ERROR]. Do not repeat an identical or semantically equivalent task prompt.\n\n" +
+            "If an history entry contains result.errorMessage, that step failed even though no exception was thrown. An agent 'isn't running' error cannot be solved by calling that same agent again; try an available alternative agent or emit [ERROR]. Retrying is allowed when the task is made more specific or uses corrected parameters. " +
             "Do not expand scope after success:\n" +
             "After an agent returns a successful result, first compare that result against the original request. " +
             "If the result contains the requested information, emit [DONE:...] immediately. Do not call another agent merely to fetch or reformat information that was already retrieved successfully. " +
@@ -77,6 +74,7 @@ export class Orchestrator {
 
     async orchestrate(originalPrompt, sdkHistory, onStream = null) {
         const history = [];
+        const apiCallFrequency = new Map();
         let consecutiveFailures = 0;
         const MAX_CONSECUTIVE_FAILURES = 3;
 
@@ -115,21 +113,8 @@ export class Orchestrator {
                 return {msg,history};
             }
 
-            // Normalize the current step for repeated-step detection
-            const currentStepSignature = this.normalizeStep(decision.agentId, decision.taskPrompt);
-
-            // Check the entire history: small prompt rephrases are normalized together.
-            const isRepeatedStep = history.some(h =>
-                this.normalizeStep(h.agentId, h.taskPrompt) === currentStepSignature
-            );
-            if (isRepeatedStep) {
-                const msg = await this.buildErrorMarker("Detected a repeated step, halting to avoid loops", history, originalPrompt);
-                if (onStream) onStream(msg, history);
-                return {msg,history};
-            }
-
             try {
-                const agentResult = await this.sdk.callAgent(decision.agentId, decision.taskPrompt, history);
+                const agentResult = await this.sdk.callAgent(decision.agentId, decision.taskPrompt, history, apiCallFrequency);
                 history.push({ agentId: decision.agentId, taskPrompt: decision.taskPrompt, result: agentResult });
 
                 if (agentResult && typeof agentResult === "object" && typeof agentResult.errorMessage === "string") {
@@ -171,15 +156,6 @@ export class Orchestrator {
         );
         if (onStream) onStream(msg, history);
         return {msg,history};
-    }
-
-    normalizeStep(agentId, taskPrompt) {
-        const normalizedPrompt = String(taskPrompt)
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, " ")
-            .replace(/\s+/g, " ")
-            .trim();
-        return String(agentId).toLowerCase().trim() + "|" + normalizedPrompt;
     }
 
     async buildErrorMarker(reason, history, originalPrompt = null) {

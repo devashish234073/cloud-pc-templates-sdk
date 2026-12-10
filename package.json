@@ -1,6 +1,6 @@
 {
   "name": "cloud-pc-templates-sdk",
-  "version": "4.4.3",
+  "version": "4.4.4",
   "description": "",
   "main": "./sdk.mjs",
   "module": "./sdk.mjs",
