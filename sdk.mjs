@@ -5,6 +5,7 @@ import { Agents } from "./agents.mjs";
 import { SystemOne } from "./systemone.mjs";
 import { AgentCallResolver } from "./agentCallResolver.mjs";
 import { Orchestrator } from "./orchestrator.mjs";
+import { toBase64 } from "./utils.mjs";
 
 export class Sdk {
     logger = new Logger("Sdk");
@@ -293,7 +294,7 @@ export class Sdk {
         if (Object.keys(payloadParts).length === 0) return { tracked: false };
 
         const payloadString = this.stablePayloadString(payloadParts);
-        const payloadBase64 = Buffer.from(method + "|" + path + "|" + payloadString, "utf8").toString("base64");
+        const payloadBase64 = toBase64(method + "|" + path + "|" + payloadString);
         const apiCallKey = method + "|" + path + "|" + payloadBase64;
         const frequency = (apiCallFrequency.get(apiCallKey) || 0) + 1;
         this.logger.log(`frequency of API call ${method} ${path} with payload Base64 ${payloadBase64}: ${frequency}`);
