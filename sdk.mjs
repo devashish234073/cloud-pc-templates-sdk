@@ -36,6 +36,7 @@ export class Sdk {
 
     changeLoginMode(loginModeId) {
         this.loginMode = new LoginMode(this.host, loginModeId);
+        this.agentCallResolver = new AgentCallResolver(this, this.loginMode);
     }
 
     getSelectedModel() {
@@ -109,7 +110,7 @@ export class Sdk {
         }
 
         const frequencyCheck = this.trackApiCallFrequency(apiCallFrequency, structured);
-        if (frequencyCheck.tracked && frequencyCheck.frequency > 3) {
+        if (frequencyCheck.tracked && frequencyCheck.frequency > 5) {
             return {
                 errorMessage: `Repeated API call blocked after 3 executions: ${frequencyCheck.method} ${frequencyCheck.path}`,
                 retryable: false,

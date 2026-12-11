@@ -57,19 +57,42 @@ export class Orchestrator {
             "Never fabricate an agent response. Never return more than one shape.";
     }
 
+    formatConversationHistory(sdkHistory) {
+        if (!Array.isArray(sdkHistory) || sdkHistory.length <= 1) return "(none)";
+        // Exclude the last entry because it is the current originalPrompt
+        return sdkHistory
+            .slice(0, -1)
+            .filter(m => m && (m.role === "user" || m.role === "assistant"))
+            .map(m => `${m.role.toUpperCase()}: ${m.content}`)
+            .join("\n");
+    }
+
     async decideNextStep(originalPrompt, sdkHistory, history, agentsCatalog, vectorContext) {
         const messages = [
             { role: "system", content: this.buildSystemPrompt(agentsCatalog, vectorContext) },
-            ...sdkHistory,
             {
                 role: "user",
-                content: "Original request:\n" + originalPrompt +
-                    "\n\nSteps so far:\n" + (history.length ? JSON.stringify(history) : "(none yet)")
+                content:
+                    "Prior conversation:\n" + this.formatConversationHistory(sdkHistory) +
+                    "\n\nCurrent user request:\n" + originalPrompt +
+                    "\n\nSteps taken for current request:\n" + (history.length ? JSON.stringify(history) : "(none yet)")
             }
         ];
         this.logger.debug("Orchestrator messages: ", messages);
-        let {fullText, reasoningText} = await this.loginMode.infer(this.sdk.getSelectedModel(), messages, null);
-        return safeParseJson(fullText || reasoningText);
+        const { fullText, reasoningText } = await this.loginMode.infer(this.sdk.getSelectedModel(), messages, null);
+        const raw = (fullText || reasoningText || "").trim();
+
+        // Fallback: if model emits bare [DONE:...] or [ERROR:...] without JSON wrapper
+        const bareMarker = raw.match(/\[(DONE|ERROR):[\s\S]*\]/);
+        try {
+            const parsed = safeParseJson(raw);
+            if (parsed && typeof parsed === "object") return parsed;
+        } catch (_) {
+            if (bareMarker) return { action: bareMarker[1].toLowerCase(), whatIsBeingDone: bareMarker[0] };
+            throw _;
+        }
+        if (bareMarker) return { action: bareMarker[1].toLowerCase(), whatIsBeingDone: bareMarker[0] };
+        return null;
     }
 
     async orchestrate(originalPrompt, sdkHistory, onStream = null) {
@@ -92,25 +115,25 @@ export class Orchestrator {
             } catch (e) {
                 const msg = await this.buildErrorMarker(e?.message ?? String(e), history, originalPrompt);
                 if (onStream) onStream(msg, history);
-                return {msg,history};
+                return { msg, history };
             }
 
             if (!decision || typeof decision.whatIsBeingDone !== "string") {
                 const msg = await this.buildErrorMarker("Orchestrator returned an invalid decision", history, originalPrompt);
                 if (onStream) onStream(msg, history);
-                return {msg,history};
+                return { msg, history };
             }
 
             if (onStream) onStream(decision.whatIsBeingDone, history);
 
             if (decision.whatIsBeingDone.startsWith("[DONE:") || decision.whatIsBeingDone.startsWith("[ERROR:")) {
-                return {msg: decision.whatIsBeingDone, history};
+                return { msg: decision.whatIsBeingDone, history };
             }
 
             if (!decision.agentId || !decision.taskPrompt) {
                 const msg = await this.buildErrorMarker("Orchestrator step missing agentId or taskPrompt", history, originalPrompt);
                 if (onStream) onStream(msg, history);
-                return {msg,history};
+                return { msg, history };
             }
 
             try {
@@ -126,12 +149,12 @@ export class Orchestrator {
                             originalPrompt
                         );
                         if (onStream) onStream(msg, history);
-                        return {msg,history};
+                        return { msg, history };
                     }
                 } else {
                     consecutiveFailures = 0;
                 }
-                
+
             } catch (e) {
                 const errorMessage = e?.message ?? String(e);
                 history.push({ agentId: decision.agentId, taskPrompt: decision.taskPrompt, error: errorMessage });
@@ -144,7 +167,7 @@ export class Orchestrator {
                         originalPrompt
                     );
                     if (onStream) onStream(msg, history);
-                    return {msg,history};
+                    return { msg, history };
                 }
             }
         }
@@ -155,7 +178,7 @@ export class Orchestrator {
             originalPrompt
         );
         if (onStream) onStream(msg, history);
-        return {msg,history};
+        return { msg, history };
     }
 
     async buildErrorMarker(reason, history, originalPrompt = null) {
@@ -202,7 +225,7 @@ export class Orchestrator {
             ];
 
             this.logger.debug("Error marker messages: ", messages);
-            const {fullText, reasoningText} = await this.loginMode.infer(this.sdk.getSelectedModel(), messages, null);
+            const { fullText, reasoningText } = await this.loginMode.infer(this.sdk.getSelectedModel(), messages, null);
             let userSummary = (fullText || reasoningText || "").trim();
 
             userSummary = userSummary
