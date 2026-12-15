@@ -1,5 +1,6 @@
 import { Logger } from "./logger.mjs";
 import { safeParseJson } from "./safeParseJson.mjs";
+import { McpOrchestratorClient } from "./mcpOrchestratorClient.mjs";
 
 const MAX_STEPS = 20;
 
@@ -67,9 +68,14 @@ export class Orchestrator {
             .join("\n");
     }
 
-    async decideNextStep(originalPrompt, sdkHistory, history, agentsCatalog, vectorContext) {
+    async decideNextStep(originalPrompt, sdkHistory, history, agentsCatalog, vectorContext, mcpClient = null) {
+        const basePrompt = this.buildSystemPrompt(agentsCatalog, vectorContext);
+        const systemPrompt = mcpClient
+            ? mcpClient.buildSystemPrompt(agentsCatalog, basePrompt)
+            : basePrompt;
+
         const messages = [
-            { role: "system", content: this.buildSystemPrompt(agentsCatalog, vectorContext) },
+            { role: "system", content: systemPrompt },
             {
                 role: "user",
                 content:
@@ -101,84 +107,116 @@ export class Orchestrator {
         let consecutiveFailures = 0;
         const MAX_CONSECUTIVE_FAILURES = 3;
 
-        const vectorSuggestions = await this.sdk.getVectorDbApiDocSuggestion(originalPrompt, "text");
-        const vectorContext = Array.isArray(vectorSuggestions) && vectorSuggestions.length
-            ? vectorSuggestions.join("\n---\n")
-            : "(no relevant context found)";
+        // ── MCP discovery (once per run) ──────────────────────────────────────
+        const mcpClient = new McpOrchestratorClient();
+        mcpClient.setLlm(this.loginMode, () => this.sdk.getSelectedModel());
+        const useMcp = await mcpClient.probe().catch(() => false);
+        if (useMcp) {
+            this.logger.log("MCP server available — fetching MCP agent catalog");
+            await mcpClient.fetchAgents().catch(e => this.logger.warn("MCP agent fetch failed: " + e));
+        } else {
+            this.logger.log("MCP server not available — using REST agents only");
+        }
 
-        const agentsCatalog = this.buildAgentsCatalog();
+        // ── Unified catalog ───────────────────────────────────────────────────
+        const restAgentList = this.sdk.getAllAgents().list();
+        const agentsCatalog = useMcp ? mcpClient.buildCatalog(restAgentList) : restAgentList;
 
-        for (let step = 0; step < MAX_STEPS; step++) {
-            let decision;
-            try {
-                decision = await this.decideNextStep(originalPrompt, sdkHistory, history, agentsCatalog, vectorContext);
-            } catch (e) {
-                const msg = await this.buildErrorMarker(e?.message ?? String(e), history, originalPrompt);
-                if (onStream) onStream(msg, history);
-                return { msg, history };
-            }
+        // ── vectorDB context (REST path only; skipped entirely when MCP is active) ──
+        let vectorContext = "(no relevant context found)";
+        if (!useMcp) {
+            const vectorSuggestions = await this.sdk.getVectorDbApiDocSuggestion(originalPrompt, "text");
+            vectorContext = Array.isArray(vectorSuggestions) && vectorSuggestions.length
+                ? vectorSuggestions.join("\n---\n")
+                : "(no relevant context found)";
+        }
 
-            if (!decision || typeof decision.whatIsBeingDone !== "string") {
-                const msg = await this.buildErrorMarker("Orchestrator returned an invalid decision", history, originalPrompt);
-                if (onStream) onStream(msg, history);
-                return { msg, history };
-            }
-
-            if (onStream) onStream(decision.whatIsBeingDone, history);
-
-            if (decision.whatIsBeingDone.startsWith("[DONE:") || decision.whatIsBeingDone.startsWith("[ERROR:")) {
-                return { msg: decision.whatIsBeingDone, history };
-            }
-
-            if (!decision.agentId || !decision.taskPrompt) {
-                const msg = await this.buildErrorMarker("Orchestrator step missing agentId or taskPrompt", history, originalPrompt);
-                if (onStream) onStream(msg, history);
-                return { msg, history };
-            }
-
-            try {
-                const agentResult = await this.sdk.callAgent(decision.agentId, decision.taskPrompt, history, apiCallFrequency);
-                history.push({ agentId: decision.agentId, taskPrompt: decision.taskPrompt, result: agentResult });
-
-                if (agentResult && typeof agentResult === "object" && typeof agentResult.errorMessage === "string") {
-                    consecutiveFailures++;
-                    if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-                        const msg = await this.buildErrorMarker(
-                            "Agent " + decision.agentId + " failed " + consecutiveFailures + " times in a row: " + agentResult.errorMessage,
-                            history,
-                            originalPrompt
-                        );
-                        if (onStream) onStream(msg, history);
-                        return { msg, history };
-                    }
-                } else {
-                    consecutiveFailures = 0;
+        try {
+            for (let step = 0; step < MAX_STEPS; step++) {
+                let decision;
+                try {
+                    decision = await this.decideNextStep(
+                        originalPrompt, sdkHistory, history, agentsCatalog, vectorContext,
+                        useMcp ? mcpClient : null
+                    );
+                } catch (e) {
+                    const msg = await this.buildErrorMarker(e?.message ?? String(e), history, originalPrompt);
+                    if (onStream) onStream(msg, history);
+                    return { msg, history };
                 }
 
-            } catch (e) {
-                const errorMessage = e?.message ?? String(e);
-                history.push({ agentId: decision.agentId, taskPrompt: decision.taskPrompt, error: errorMessage });
-                consecutiveFailures++;
+                if (!decision || typeof decision.whatIsBeingDone !== "string") {
+                    const msg = await this.buildErrorMarker("Orchestrator returned an invalid decision", history, originalPrompt);
+                    if (onStream) onStream(msg, history);
+                    return { msg, history };
+                }
+
+                if (onStream) onStream(decision.whatIsBeingDone, history);
+
+                if (decision.whatIsBeingDone.startsWith("[DONE:") || decision.whatIsBeingDone.startsWith("[ERROR:")) {
+                    return { msg: decision.whatIsBeingDone, history };
+                }
+
+                if (!decision.agentId || !decision.taskPrompt) {
+                    const msg = await this.buildErrorMarker("Orchestrator step missing agentId or taskPrompt", history, originalPrompt);
+                    if (onStream) onStream(msg, history);
+                    return { msg, history };
+                }
+
+                // ── Route to MCP or REST ──────────────────────────────────────
+                if (useMcp && decision.source === "mcp") {
+                    if (!decision.toolName) {
+                        history.push({ agentId: decision.agentId, taskPrompt: decision.taskPrompt, error: "MCP step missing toolName" });
+                        consecutiveFailures++;
+                    } else {
+                        try {
+                            const result = await mcpClient.executeStep(decision);
+                            history.push({ agentId: decision.agentId, taskPrompt: decision.taskPrompt, source: "mcp", toolName: decision.toolName, result });
+                            consecutiveFailures = 0;
+                        } catch (e) {
+                            history.push({ agentId: decision.agentId, taskPrompt: decision.taskPrompt, source: "mcp", toolName: decision.toolName, error: e?.message ?? String(e) });
+                            consecutiveFailures++;
+                        }
+                    }
+                } else {
+                    try {
+                        const agentResult = await this.sdk.callAgent(decision.agentId, decision.taskPrompt, history, apiCallFrequency);
+                        history.push({ agentId: decision.agentId, taskPrompt: decision.taskPrompt, result: agentResult });
+
+                        if (agentResult && typeof agentResult === "object" && typeof agentResult.errorMessage === "string") {
+                            consecutiveFailures++;
+                        } else {
+                            consecutiveFailures = 0;
+                        }
+                    } catch (e) {
+                        const errorMessage = e?.message ?? String(e);
+                        history.push({ agentId: decision.agentId, taskPrompt: decision.taskPrompt, error: errorMessage });
+                        consecutiveFailures++;
+                    }
+                }
 
                 if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+                    const last = history[history.length - 1];
+                    const reason = last?.error || last?.result?.errorMessage || "repeated failures";
                     const msg = await this.buildErrorMarker(
-                        "Agent " + decision.agentId + " failed " + consecutiveFailures + " times in a row: " + errorMessage,
-                        history,
-                        originalPrompt
+                        "Agent " + decision.agentId + " failed " + consecutiveFailures + " times in a row: " + reason,
+                        history, originalPrompt
                     );
                     if (onStream) onStream(msg, history);
                     return { msg, history };
                 }
             }
-        }
 
-        const msg = await this.buildErrorMarker(
-            "Orchestration exceeded maximum steps (" + MAX_STEPS + ") without completing",
-            history,
-            originalPrompt
-        );
-        if (onStream) onStream(msg, history);
-        return { msg, history };
+            const msg = await this.buildErrorMarker(
+                "Orchestration exceeded maximum steps (" + MAX_STEPS + ") without completing",
+                history, originalPrompt
+            );
+            if (onStream) onStream(msg, history);
+            return { msg, history };
+
+        } finally {
+            if (useMcp) await mcpClient.close().catch(e => this.logger.warn("Failed to close MCP session: " + e));
+        }
     }
 
     async buildErrorMarker(reason, history, originalPrompt = null) {
