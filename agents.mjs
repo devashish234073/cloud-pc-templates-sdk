@@ -273,10 +273,12 @@ class Agent {
 
 export class Agents {
     agentsMap = {};
+    isFiltered = false;
     logger = new Logger("AllAgents");
     constructor(host, agentIds = []) {
+        this.isFiltered = Array.isArray(agentIds) && agentIds.length > 0;
         for (let agentId in registryMap) {
-            if (!agentIds || agentIds.length === 0) {
+            if (!this.isFiltered) {
                 this.agentsMap[agentId] = new Agent(host, agentId);
             } else if (agentIds.includes(agentId)) {
                 this.agentsMap[agentId] = new Agent(host, agentId);
