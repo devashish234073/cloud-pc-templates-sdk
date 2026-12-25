@@ -1,0 +1,8 @@
+data
+dist
+node_modules
+package-lock.json
+benchmark
+run_benchmark.mjs
+test
+.githooks

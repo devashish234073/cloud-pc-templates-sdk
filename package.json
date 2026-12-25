@@ -1,6 +1,6 @@
 {
   "name": "cloud-pc-templates-sdk",
-  "version": "5.1.0",
+  "version": "5.1.1",
   "description": "",
   "main": "./sdk.mjs",
   "module": "./sdk.mjs",
@@ -11,7 +11,7 @@
     }
   },
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --test test/*.test.mjs",
     "build": "esbuild sdk.mjs --bundle --platform=node --format=cjs --outfile=dist/sdk.cjs --external:jsonrepair"
   },
   "repository": {
